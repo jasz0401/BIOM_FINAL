@@ -1,0 +1,48 @@
+# =============================================================================
+# baseedit — preprocessing environment for ABEmax amplicon sequencing
+# BIOM 5350 final project
+#
+# Scope: the shell pipeline only (trim -> align -> sort -> mpileup).
+# The analysis (per-position table + heatmap) runs in CoCalc's system R,
+# so no R and no Python analysis packages are defined here.
+#
+# Create:   mamba env create -f environment.yml
+# Activate: conda activate baseedit
+# =============================================================================
+name: baseedit
+
+# conda-forge MUST come before bioconda, with strict priority set.
+# Reversing these lets the solver pull bioconda builds of core libraries,
+# which produces conflicts that are painful to diagnose.
+channels:
+  - conda-forge
+  - bioconda
+
+dependencies:
+  # Pinned explicitly for reproducibility. cutadapt is itself a Python
+  # program, so an interpreter arrives either way; pinning means this file
+  # fully describes the environment.
+  - python=3.12
+
+  # --- trimming ---------------------------------------------------------------
+  - cutadapt            # the trimming engine
+  - trim-galore         # Perl wrapper around cutadapt + FastQC.
+                        # NOTE: package is 'trim-galore' (hyphen),
+                        #       command is 'trim_galore' (underscore).
+                        # Pulls in perl and cutadapt itself.
+
+  # --- read QC ----------------------------------------------------------------
+  # Using CoCalc's system FastQC v0.12.1 instead of installing our own.
+  # The conda package drags in openjdk (~180 MB download, ~400 MB installed),
+  # which exceeded the project disk quota. An activated conda env searches
+  # system paths after its own, so trim_galore --fastqc still finds it.
+  # - fastqc
+
+  # --- alignment and pileup ---------------------------------------------------
+  - bwa                 # one aligner is enough for a 151 bp amplicon
+  - samtools            # view / sort / index, and mpileup
+
+  # --- optional ---------------------------------------------------------------
+  # Uncomment to aggregate the FastQC reports into a single HTML page.
+  # Adds ~300 MB. Not required for anything downstream.
+  # - multiqc
