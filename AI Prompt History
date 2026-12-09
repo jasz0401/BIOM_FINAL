@@ -1,0 +1,210 @@
+# AI Prompt History
+
+Record of AI assistance used in this project, kept alongside the AI disclosure
+statement in the README.
+
+- **Tool:** Claude (Anthropic), Opus 5 series
+- **Date:2026-12-08 (~3:00 pm EST) – 2026-12-09 (~11:47 am EST), two calendar days
+- **Interface:** Claude with file tools and web search enabled
+
+This log summarises what was asked and what was produced at each stage. It is a
+structured summary rather than a verbatim transcript. Constraints quoted in
+quotation marks are verbatim from my prompts.
+
+---
+
+## Phase 1 — Initial request (output not used)
+
+**Asked:** Set up a base-editing environment in CoCalc and adapt an existing lab
+shell script (`ngs_mismatch_pipeline.sh`) for initial processing of the amplicon
+data. Explicitly scoped: *"I do not want any help on the actual analysis
+pipeline unless I have asked for it."*
+
+**Produced:** `environment.yml`, `setup_cocalc.sh`, a fully adapted
+`01_preprocess.sh`, and a `CHANGES.md` explaining each adaptation.
+
+**Outcome:** **Rejected.** I judged this too fast and too complete — I wanted to
+build the environment from scratch and understand each decision. None of these
+four files was used.
+
+Two findings from this phase did carry forward:
+
+1. The original lab script began with a leftover Python docstring, making line 1
+   `#!/usr/bin/env python3`. Executing it directly would invoke Python.
+2. Claude derived from my position mapping (`refpos = 83 − guidepos`) that the
+   protospacer lies on the **reverse strand** of the amplicon, so the five target
+   reference positions are **T** and ABE editing reads out as **T→C**, not A→G.
+   I verified this independently with `samtools faidx` (T at all five positions)
+   and built the edit counter around `[Cc]` as a result.
+
+---
+
+## Phase 2 — Environment designed from scratch
+
+**Asked:** I pasted setup notes from an older, unrelated project and asked Claude
+to treat them as *"reference material, not as a list of tools I automatically
+need."* Specifically requested: a table of each tool with its apparent purpose
+and whether it was needed/optional/unneeded/unclear; identification of duplicate
+installation methods; identification of steps the notes depended on but never
+described. Instructed: *"DO NOT CREATE THE ENVIRONMENT FILE YET!"*
+
+**Produced:** A twelve-row tool review table; identification of four mixed
+installation mechanisms (`conda`/`mamba`/`pip`/manual tarball) and a malformed
+`wget` line; identification of undescribed prerequisites (no conda installation
+step, a hardcoded `~/mambaforge/` path, no activation step, reversed channel
+order); a recommended package list; and four clarifying questions.
+
+**My decisions** in response, which determined the final package list:
+
+| Question | My answer | Effect |
+|---|---|---|
+| Counting method | Parse `samtools mpileup` text | Dropped `bam-readcount`, `pysam` |
+| Data state | Already paired FASTQ | Dropped `sra-tools` |
+| Merge overlapping mates | No — align as pairs | Dropped `bbmerge`/`flash2`/`fastp` |
+| Analysis language | Shell script, then R | Dropped the entire Python analysis stack |
+| R hosting | CoCalc's system R | Dropped `r-base` and R packages from conda |
+
+Claude noted that `ggplot2` is contained within `tidyverse`, so requesting both
+was redundant.
+
+---
+
+## Phase 3 — Environment built
+
+**Asked:** Write `environment.yml` and teach me how to set the environment up in
+CoCalc.
+
+**Produced:** `environment.yml` (7 packages, `multiqc` commented out) and a
+ten-step CoCalc walkthrough. Claude ran web searches to confirm two current
+facts rather than relying on recall: that Mambaforge was retired in January 2025
+and Miniforge3 now ships mamba, and that CoCalc projects require a paid
+"Internet access" upgrade to reach package repositories.
+
+**Troubleshooting during the build, with Claude's involvement:**
+
+| Problem | Resolution |
+|---|---|
+| `bash: cd: too many arguments` | Stray space in `cd ~/ P00_Final_Project` |
+| `Disk quota exceeded` writing `openjdk` | FastQC's Java dependency exceeded the project quota |
+| ↳ resolution | I confirmed CoCalc provides FastQC v0.12.1 system-wide; `fastqc` was commented out of `environment.yml` |
+| Confusion over whether the environment was built | Claude clarified that a valid `environment.yml` is a recipe, not an environment; `conda env list` is the check |
+
+Final environment: `python=3.12`, `cutadapt`, `trim-galore`, `bwa`, `samtools`.
+
+---
+
+## Phase 4 — Environment documentation
+
+**Asked:** Generate a README for the environment-setup portion.
+
+**Produced:** A ten-section README covering scope, project context, platform
+requirements, the installed package list with rationale, a table of deliberate
+omissions, the setup procedure, verification, a version-recording table with
+placeholders, issues encountered, and portability notes.
+
+**Outcome:** **Partially used.** I adapted the environment setup section and
+rewrote it in my own words; the remainder of my README is my own.
+
+---
+
+## Phase 5 — Pipeline and edit-counting review
+
+**Asked:** I described the pipeline script I had written (keeping the lab
+original largely intact) and showed my initial counting commands. Asked whether
+to run them and send the output.
+
+**Claude flagged, before I ran anything:** that `mpileup` applies BAQ by default
+and might suppress the editing signal (recommended `-B`); that the `ls`-based
+trimmed-filename lookup is unreachable under `set -e`; that `bwa` defaults were
+appropriate and should be left alone; that `^` read-start markers encode mapping
+quality as ASCII and can be miscounted as edits (MAPQ 34 encodes as `C`); and
+that indel strings embed literal bases.
+
+**My results (SRR13865446, position 77):** reference base T at all five target
+positions; depth 11587; `[Cc]` = 10035; `[.,]` = 1540; zero caret markers; zero
+indel markers.
+
+**I tested the BAQ concern empirically:** default 86.70% vs `-B` 86.67% — a
+difference of 0.03 percentage points. **Claude's prediction was wrong**, and
+Claude acknowledged this, explaining that BAQ scales with alignment ambiguity,
+which is negligible for a fixed-length amplicon with no indels.
+
+**Decision:** I kept `mpileup` without `-B` and will report the comparison as a
+documented limitation.
+
+Claude also corrected my reasoning on why zero caret markers appear at interior
+positions: R1 starts at reference position 1, but R2's 3' end corresponds to the
+*leftmost* reference positions, so trimming shifts R2's start rightward. Zero
+carets at position 77 reflects the rarity of heavy trimming, not a guarantee —
+positions near the amplicon ends will carry many markers.
+
+---
+
+## Phase 6 — Code review and comprehension
+
+**Asked:** Review my `awk` edit-counting block — *"Is my understanding right? Is
+anything wrong or missing? Please explain, don't rewrite it."*
+
+**Claude confirmed** my understanding of `gsub` return semantics, the strip order
+(`^.` before `$`), and the meaning of `.`/`,`.
+
+**Claude identified** unhandled indel strings; the `>>` append with no
+truncation, which silently duplicates rows across runs; positions absent from the
+pileup producing no row rather than a zero; and missing depth, reference-base and
+leftover columns.
+
+**Outcome:** I **declined these changes** and submitted the counting block as
+written.
+
+**Asked:** Explain two blocks of the pipeline script line by line so I could
+write my own comments.
+
+**Produced:** Mechanical explanations of the sample loop, parameter expansion,
+command substitution, intentional word-splitting of unquoted option variables,
+pipe semantics, `set -o pipefail`, `samtools` flags, and the `-f` dependency that
+makes `.`/`,` notation possible. **I wrote all code comments myself.**
+
+---
+
+## Phase 7 — Documentation review
+
+**Asked:** Review my proposed README section ordering.
+
+**Produced:** A recommendation to move environment setup later so it sits
+immediately before usage; to add a file manifest; to add a Limitations section;
+to place the strand logic in the reference-sequence section; and a note that I
+had written "Supplementary File 6" where I had elsewhere written "Supplementary
+Table 6". **I did not accept all of these.**
+
+**Asked:** Review my AI disclosure statement for accuracy.
+
+**Produced:** Confirmation that the statement was honest in structure, plus three
+gaps Claude identified in its own favour — that the reverse-strand determination
+was undisclosed, that `environment.yml` was authored by Claude rather than merely
+assisted, and that two complete unused drafts had been produced. I revised the
+disclosure accordingly.
+
+---
+
+## Summary
+
+**Written by Claude and used:** `environment.yml`; the CoCalc installation
+procedure; the environment-setup section of the README (rewritten by me).
+
+**Written by Claude and not used:** `setup_cocalc.sh`; `01_preprocess.sh`;
+`CHANGES.md`; the remaining nine sections of Claude's README draft.
+
+**Written by me:** the pipeline script and all its comments; the `awk` counting
+block; `ABE_editing_analysis.R`; all README sections other than environment
+setup; the AI disclosure statement.
+
+**Substantive analytical input from Claude:** the reverse-strand determination
+that the target positions are T and editing reads as T→C; the `^`-marker and
+indel-string artifact warnings; the recommendation to raise `mpileup -d` above
+its 8000 default (my observed depth of 11587 would otherwise have been
+truncated); the suggestion to test BAQ empirically.
+
+**Claude feedback I declined:** adding `-B` to `mpileup` (tested and rejected on
+evidence); indel-aware parsing in the `awk` block; truncating `edit_counts.tsv`
+before appending; adding depth, reference-base and leftover columns; several
+README structural suggestions.
