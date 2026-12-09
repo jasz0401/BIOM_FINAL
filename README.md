@@ -13,214 +13,94 @@ An adenine base editor (ABEmax) converts A to G within a narrow window of the gu
 ---
 
 ## Step 0. Environment Setup — ABEmax Amplicon Preprocessing.
-I used AI to help set up the environment and draft this section. I edited the draft before adding it to the README. This is the only section of the README that began as AI-generated text.
 
-#### a. Scope
+I adapted the shell script and the approach to setting up its software environment from an amplicon sequencing pipeline I already use in my research. Since we did not cover environment setup in class, I asked Claude to help me adapt the setup for CoCalc. Claude drafted `environment.yml` and the installation instructions, and I checked the instructions against the steps I ran. On CoCalc, I use micromamba to create a Conda environment from `environment.yml` without root access. The Bash pipeline runs in that environment and handles trimming, alignment, sorting, and pileup generation. The downstream analysis runs separately using CoCalc’s system installation of R and produces the editing percentage table and heatmap.
 
-| In scope | Out of scope |
+### Packages
+
+Defined in `environment.yml` (channels: `conda-forge`, then `bioconda`).
+
+| Package | Role |
 |---|---|
-| Building a reproducible conda environment for the shell preprocessing pipeline (trim → align → sort → pileup) | The preprocessing script itself |
-| CoCalc-specific installation constraints and how they were handled | Per-position editing quantification, tables, heatmap |
-| Version recording for the methods section | R and R package installation (uses CoCalc's system R) |
+| `python=3.12` | Interpreter (also needed by cutadapt) |
+| `cutadapt` | Adapter and quality trimming engine |
+| `trim-galore` | Wrapper that runs cutadapt and FastQC on paired reads |
+| `bwa` | Aligns reads to the 151 bp amplicon reference |
+| `samtools` | Sorts and indexes BAM files; `mpileup` produces the pileup used for counting |
+| `pip` | Installed with the environment (not used by the pipeline) |
 
-The analysis stage runs in R, outside this environment, so no R packages and no
-Python scientific stack are defined here. This is deliberate — see §4.
+**Not in the environment, on purpose**
 
-#### B. Project context
-
-Measuring A→G editing by ABEmax at each adenine of the sgRNA-mP01 target in
-mouse *Pcsk9*, treated versus untreated.
-
-- **Source:** Rothgangl et al. 2021, *Nature Biotechnology* — "In vivo adenine
-  base editing of PCSK9 in macaques reduces LDL cholesterol levels"
-- **Accessions:** GEO GSE168365; SRA BioProject PRJNA707033
-- **Samples:** 5 mouse Hepa1-6, paired-end MiSeq (~150 bp)
-  - `SRR13865446`–`SRR13865449` — ABEmax + sgRNA-mP01
-  - `SRR13865456` — untreated control
-- **Reference:** 151 bp mouse *Pcsk9* amplicon between the HTS primers of
-  Supplementary Table 6
-- **Target reference positions:** 79, 77, 70, 67, 66 (guide adenines A4, A6,
-  A13, A16, A17)
-
-#### C. Platform requirements
-
-Built in a CoCalc project (`~/P00_Final_Project`).
-
-**Internet access is mandatory.** CoCalc projects without a license upgrade have
-no outbound network access, and conda cannot reach anaconda.org. The failure
-presents as a download timeout rather than a permissions error, which is
-misleading. Confirm an applied license in Project Settings before starting.
-
-**Only `$HOME` persists.** Project restarts discard anything outside the home
-directory, so the conda installation and all environments live under `~`.
-
-**CoCalc's system Anaconda is read-only.** A new environment cannot be created
-inside it, which is why a private conda installation is required rather than
-reusing the system one.
-
-#### D. What is installed, and why
-
-##### D.1 Installed packages
-
-Defined in `environment.yml`.
-
-| Package | Role | Rationale |
-|---|---|---|
-| `python=3.12` | Interpreter | Arrives regardless as a cutadapt dependency; pinned explicitly so the file alone fully specifies the environment |
-| `cutadapt` | Adapter and quality trimming engine | Does the actual trimming work |
-| `trim-galore` | Wrapper over cutadapt + FastQC | Lab-standard interface; pulls `perl` and `cutadapt` itself |
-| `bwa` | Read alignment | Aligns reads to the 151 bp amplicon reference |
-| `samtools` | BAM view/sort/index, `mpileup` | Produces the text pileup consumed by the R analysis |
-
-**Channels:** `conda-forge` first, then `bioconda`, with
-`channel_priority: strict`. Order matters — bioconda's documented setup places
-conda-forge first, and reversing it allows the solver to select bioconda builds
-of core libraries, producing conflicts that are difficult to diagnose.
-
-##### D.2 Deliberate omissions
-
-The package list was derived by reviewing an older project's setup notes and
-discarding anything this workflow does not need. Recorded here so the reasoning
-is not lost.
-
-| Excluded | Reason |
+| Tool | Why |
 |---|---|
-| `fastqc` | CoCalc provides v0.12.1 system-wide. The conda package drags in `openjdk` (~180 MB download, ~400 MB installed), which exceeded the project disk quota. An activated conda environment searches system paths after its own, so `trim_galore --fastqc` still resolves it. |
-| `bowtie2` | Redundant. One aligner is sufficient; nothing here requires two. |
-| `perl` (explicit) | Installed automatically as a `trim-galore` dependency. The older notes attributed perl to FastQC, but FastQC is Java-based. |
-| `bam-readcount` | Counting is done by parsing `samtools mpileup` text output instead. |
-| `pysam`, `biopython` | Analysis moved to R; no Python BAM or sequence handling needed. |
-| `pandas`, `numpy`, `matplotlib`, `seaborn` | Analysis stack superseded by R + tidyverse/ggplot2. |
-| `sra-tools` | Data was already retrieved as paired `.fastq.gz`. |
-| Read merger (`bbmerge`/`flash2`/`fastp`) | Decision made to align R1/R2 as pairs rather than merging overlaps. |
-| `multiqc` | Optional convenience only; commented out in `environment.yml`. Five samples produce a manageable number of FastQC reports. |
-| `bcftools` | No variant calling in this workflow. |
-| `r-base`, R packages | Analysis uses CoCalc's system R, keeping the conda environment small. |
-| `ipykernel` | Workflow is a shell script plus an R script, not notebooks. |
+| FastQC | CoCalc already provides FastQC 0.12.1. The environment is searched first and system paths after, so `trim_galore --fastqc` finds it (FastQC ran in my pipeline log). |
+| R and R packages | The analysis uses CoCalc's system R with the tidyverse. |
+| bowtie2, bam-readcount, pysam, biopython, pandas, matplotlib | Not needed. One aligner is enough, and counting is done by parsing `samtools mpileup` text with awk. |
+| sra-tools | The data were already available as paired `.fastq.gz` files. |
+| a read merger | Reads are aligned as pairs, not merged. |
+| ipykernel | The workflow is a shell script plus an R script, not notebooks. |
 
-#### E. Setup procedure
+### Build the environment
 
-Reproducible from scratch in a fresh CoCalc project.
+CoCalc gives no root access, so micromamba was used as a single executable stored at
+`~/bin/micromamba`. The environment is built from `environment.yml`:
 
 ```bash
-# --- 1. Install Miniforge into $HOME ---------------------------------------
-# Mambaforge was retired in January 2025; Miniforge3 now ships mamba.
-cd ~
-curl -L -O "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh"
-bash Miniforge3-Linux-x86_64.sh -b -p "$HOME/miniforge3"
-rm Miniforge3-Linux-x86_64.sh
-
-# --- 2. Make conda available now and in future shells ----------------------
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda init bash
-
-# --- 3. Prevent base from auto-activating ----------------------------------
-# Keeps system R and system Python off conda's PATH unless explicitly asked.
-# Matters because R compiling source packages can otherwise link against
-# conda's compilers and libraries and produce an unloadable build.
-conda config --set auto_activate_base false
-
-# --- 4. Channel configuration ----------------------------------------------
-conda config --add channels conda-forge
-conda config --set channel_priority strict
-
-# --- 5. Build the environment ----------------------------------------------
-cd ~/P00_Final_Project
-mamba env create -f environment.yml
-conda clean -a -y          # reclaim the package cache
-
-# --- 6. Activate -----------------------------------------------------------
-conda activate baseedit
+cd <path/to/repo>
+~/bin/micromamba create -y -n baseedit -f environment.yml
 ```
 
-R packages are installed separately, **with the environment deactivated**:
+### Check the environment
 
 ```bash
-conda deactivate
-R -e 'library(tidyverse)'   # already present on CoCalc; install only if this fails
-```
-#### F. Verification
-
-```bash
-conda activate baseedit
-
-for t in bwa samtools cutadapt trim_galore; do
-  printf '%-12s %s\n' "$t" "$(command -v $t || echo MISSING)"
-done
-printf '%-12s %s\n' fastqc "$(command -v fastqc || echo MISSING)"
+~/bin/micromamba run -n baseedit bash -c '
+bwa 2>&1 | head -3
+samtools --version | head -1
+trim_galore --version | head -5
+cutadapt --version
+fastqc --version
+python --version
+'
 ```
 
-Expected: the first four resolve inside `~/miniforge3/envs/baseedit/bin`;
-`fastqc` resolves to a path **outside** it, confirming fall-through to CoCalc's
-system binary.
+Expected output: bwa 0.7.19, samtools 1.25, Trim Galore 2.7.0, cutadapt 5.2, FastQC 0.12.1
+(CoCalc's system copy), Python 3.12.16.
 
-#### G. Recorded versions
-
-<!-- Fill the table below from the output of:
-       conda activate baseedit && conda list
-       fastqc --version
-     Then commit this file. Exact versions are required for the methods section;
-     the >= constraints in environment.yml do not record what actually ran.     -->
+### Recorded versions
 
 | Tool | Version | Source |
 |---|---|---|
-| python | _TODO_ | conda (conda-forge) |
-| cutadapt | _TODO_ | conda (bioconda) |
-| trim-galore | _TODO_ | conda (bioconda) |
-| bwa | _TODO_ | conda (bioconda) |
-| samtools | _TODO_ | conda (bioconda) |
+| python | 3.12.16 | conda (conda-forge) |
+| cutadapt | 5.2 | conda (bioconda) |
+| trim-galore | 2.7.0 | conda (bioconda) |
+| bwa | 0.7.19 | conda (bioconda) |
+| samtools | 1.25 | conda (bioconda) |
 | fastqc | 0.12.1 | CoCalc system |
-| R | _TODO_ | CoCalc system |
-| Miniforge | _TODO_ | github.com/conda-forge/miniforge (latest) |
+| R | 4.5.2 | CoCalc system |
 
-Full dependency listing generated with:
+### Issues I ran into
 
-```bash
-conda activate baseedit
-conda list > env_versions_$(date +%F).txt
-echo "fastqc (CoCalc system): $(fastqc --version)" >> env_versions_$(date +%F).txt
-```
+1. **Project disk quota.** Old environments and the package cache filled my CoCalc project.
+   I fixed it by deleting unused environments and running `micromamba clean --all --yes`.
+   The environment above is small (about 90 MB to download) because it leaves out matplotlib,
+   pandas and FastQC.
+2. **Command not found: `trim_galore`.** The conda package is `trim-galore` (hyphen), but the
+   command is `trim_galore` (underscore).
+3. **File not found.** The scripts look for the reference and FASTQ files in the folder they are
+   run from, so run them from the data folder.
 
-#### H. Issues encountered
+### Running somewhere other than CoCalc
 
-Kept as a record, since each cost real time.
-
-1. **`Disk quota exceeded` during `openjdk` download.** The FastQC dependency
-   alone exceeded the project allocation. Resolved by excluding `fastqc` and
-   using CoCalc's system copy (§4.2). Recovery required
-   `conda env remove -n baseedit`, `conda clean -a`, and deleting the installer
-   before rebuilding — a failed `mamba env create` leaves a partial environment
-   and a populated package cache behind.
-
-2. **`bash: cd: too many arguments`.** A stray space in `cd ~/ P00_Final_Project`
-   passed two arguments. Avoid spaces in project and file names; they propagate
-   into pipeline scripts as a persistent source of bugs.
-
-3. **Package name vs. command name.** The conda package is `trim-galore`
-   (hyphen); the installed executable is `trim_galore` (underscore).
-
-4. **A valid `environment.yml` is not an environment.** The file is the recipe;
-   `mamba env create` builds from it. Confirm with `conda env list`, not by
-   inspecting the file.
-
-#### I. Reproducing elsewhere
-
-`environment.yml` is portable to any machine with conda/mamba:
+`environment.yml` works with any conda or mamba installation:
 
 ```bash
 mamba env create -f environment.yml
 conda activate baseedit
 ```
 
-Two caveats outside CoCalc:
-
-- **FastQC will be absent.** It is intentionally excluded and supplied by the
-  CoCalc image. Elsewhere, either uncomment `- fastqc` in `environment.yml` or
-  install it separately.
-- **R is absent.** The analysis assumes a system R with tidyverse/ggplot2
-  available.
-
----
+Two things are not in the environment: FastQC (add `- fastqc` to `environment.yml`, or install it
+separately; the pipeline needs it because of the `--fastqc` option) and R with the tidyverse.
+--
 
 ## 2. Data
 Public amplicon sequencing data from Rothgangl et al. 2021 (mouse Hepa1-6 cells):
@@ -272,18 +152,34 @@ Uses the tidyverse. The script:
 
 ## 6. How to run
 
-Run both steps from the directory containing the FASTQ files and `pcsk9_amplicon.fa`. The pipeline expects the reference file to be named `pcsk9_amplicon.fa` and available from the working directory.
+Replace the paths in `<...>` with your own.
+
+**Before you start**
+
+1. Build the environment once (see the Environment setup section):
+   ```bash
+   cd <path/to/repo>
+   micromamba create -y -n baseedit -f environment.yml
+   ```
+2. Put the paired FASTQ files (`SRR..._1.fastq.gz` and `SRR..._2.fastq.gz`, for
+   SRR13865446–449 and SRR13865456) in one data folder.
+3. Copy the reference into the same folder. The script looks for `pcsk9_amplicon.fa` in the
+   folder it is run from:
+   ```bash
+   cp <path/to/repo>/pcsk9_amplicon.fa <path/to/data_folder>/
+   ```
+
+**Run**
 
 ```bash
-# Go to the data directory
-cd /path/to/data_folder
+# 1. Go to the data folder (the pipeline works on the files in the current folder)
+cd <path/to/data_folder>
 
-# Run the pipeline with the required environment active
-bash /path/to/repo/ngs_pipeline_BIOM_final.sh
+# 2. Run the shell pipeline inside the environment
+micromamba run -n baseedit bash <path/to/repo>/ngs_pipeline_BIOM_final.sh
 
-# Generate the editing table and heatmap
-Rscript /path/to/repo/ABE_editing_analysis.R
-```<img width="2099" height="2099" alt="editing_heatmap" src="https://github.com/user-attachments/assets/c3ce399e-87d9-4465-ab42-07a99ae021f8" />
+# 3. Make the table and the heatmap (uses the system R with the tidyverse package)
+Rscript <path/to/repo>/ABE_editing_analysis.R
 ```
 
 ---
