@@ -103,12 +103,11 @@ separately; the pipeline needs it because of the `--fastqc` option) and R with t
 --
 
 ## 2. Data
-Public amplicon sequencing data from Rothgangl et al. 2021 (mouse Hepa1-6 cells):
+The FASTQ files used here are not included in this repository but are included in Cocalc folder: P00_Final_Project_Data/. It is a subset of the ublic amplicon sequencing data from Rothgangl et al. 2021 (mouse Hepa1-6 cells):
 - GEO: GSE168365, SRA project: PRJNA707033
 - Treated (ABEmax + sgRNA-mP01): SRR13865446, SRR13865447, SRR13865448, SRR13865449
 - Untreated: SRR13865456
 - Paired-end FASTQ files named SRR..._1.fastq.gz and SRR..._2.fastq.gz
-The FASTQ files is not included in this repository and needs to be downloaded from SRA.
 
 ---
 
@@ -150,37 +149,51 @@ Uses the tidyverse. The script:
 
 ---
 
-## 6. How to run
+## 6. How to run (on CoCalc)
 
-Replace the paths in `<...>` with your own.
+This pipeline was run in a CoCalc project. The code is in "~/P00_Final_Project" (the files in this repository) and the data are in "~/P00_Final_Project_Data": the paired FASTQ files and the reference "pcsk9_amplicon.fa". The data are not stored in this repository. The scripts read and write files in the folder they are run from, so they are run from the data folder.
 
-**Before you start**
+**1. Build the environment (once; skip if `baseedit` already exists)**
 
-1. Build the environment once (see the Environment setup section):
-   ```bash
-   cd <path/to/repo>
-   micromamba create -y -n baseedit -f environment.yml
-   ```
-2. Put the paired FASTQ files (`SRR..._1.fastq.gz` and `SRR..._2.fastq.gz`, for
-   SRR13865446–449 and SRR13865456) in one data folder.
-3. Copy the reference into the same folder. The script looks for `pcsk9_amplicon.fa` in the
-   folder it is run from:
-   ```bash
-   cp <path/to/repo>/pcsk9_amplicon.fa <path/to/data_folder>/
-   ```
-
-**Run**
+Check whether it exists:
 
 ```bash
-# 1. Go to the data folder (the pipeline works on the files in the current folder)
-cd <path/to/data_folder>
-
-# 2. Run the shell pipeline inside the environment
-micromamba run -n baseedit bash <path/to/repo>/ngs_pipeline_BIOM_final.sh
-
-# 3. Make the table and the heatmap (uses the system R with the tidyverse package)
-Rscript <path/to/repo>/ABE_editing_analysis.R
+~/bin/micromamba env list
 ```
+
+If `baseedit` is not listed, build it:
+
+```bash
+cd ~/P00_Final_Project
+~/bin/micromamba create -y -n baseedit -f environment.yml
+```
+
+**2. Go to the data folder**
+
+```bash
+cd ~/P00_Final_Project_Data
+ls
+```
+
+You should see the reference genome "pcsk9_amplicon.fa" and the ten FastQ files `SRR..._1.fastq.gz` / `SRR..._2.fastq.gz` files.
+
+**3. Run the shell pipeline** (trim, align, sort, index, pileup, count edits)
+
+```bash
+~/bin/micromamba run -n baseedit bash ~/P00_Final_Project/ngs_pipeline_BIOM_final.sh
+```
+
+It ends with `Pipeline complete, next run ABE_editing_analysis.R`.
+
+**4. Run the R script** (percent editing table and heatmap)
+
+```bash
+Rscript ~/P00_Final_Project/ABE_editing_analysis.R
+```
+
+This uses CoCalc's system R with the tidyverse package.
+
+**5. Output** (written to `~/P00_Final_Project_Data`)
 
 ---
 
