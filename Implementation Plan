@@ -1,0 +1,238 @@
+# Implementation Plan
+
+BIOM 5350 final project — quantifying ABEmax A→G editing at the mouse *Pcsk9*
+sgRNA-mP01 target.
+
+This document records the plan the project was built to, the decisions taken at
+each stage and why, and the steps needed to reproduce it. Parts of this plan
+were developed with AI assistance; involvement is marked per stage, and the full
+record is in `PROMPT_HISTORY.md`.
+
+---
+
+## 1. Objective
+
+Measure the proportion of reads showing adenine base editing at each target
+adenine of the sgRNA-mP01 protospacer, in ABEmax-treated cells versus an
+untreated control, and present the result as a per-position percentage table and
+a heatmap.
+
+**Target positions**
+
+| Guide position | A4 | A6 | A13 | A16 | A17 |
+|---|---|---|---|---|---|
+| Amplicon reference position | 79 | 77 | 70 | 67 | 66 |
+
+The mapping is `refpos = 83 − guidepos`. Guide positions ascend as reference
+positions descend, so the protospacer lies on the **reverse strand** of the
+amplicon reference. All five reference positions are therefore **T**, confirmed
+with `samtools faidx`, and editing is detected as **T→C** on the forward strand
+of the pileup — not A→G.
+
+This orientation determines what the counting code looks for and is the single
+assumption on which every downstream number depends.
+
+*AI involvement: Claude derived the reverse-strand implication from the position
+mapping. Verification against the reference was performed independently.*
+
+---
+
+## 2. Inputs
+
+**Sequencing data** — targeted amplicon sequencing, paired-end MiSeq (~150 bp),
+from Rothgangl et al. 2021, *Nature Biotechnology*. GEO `GSE168365`, SRA
+BioProject `PRJNA707033`.
+
+| Run | Condition |
+|---|---|
+| SRR13865446 | ABEmax + sgRNA-mP01, Hepa1-6 |
+| SRR13865447 | ABEmax + sgRNA-mP01, Hepa1-6 |
+| SRR13865448 | ABEmax + sgRNA-mP01, Hepa1-6 |
+| SRR13865449 | ABEmax + sgRNA-mP01, Hepa1-6 |
+| SRR13865456 | Untreated control |
+
+Obtained as paired `.fastq.gz`; no SRA conversion step is required.
+
+**Reference** — the 151 bp mouse *Pcsk9* amplicon lying between the HTS primers
+given in the paper's supplementary primer table, as a single-record FASTA
+(`pcsk9_amplicon.fa`, sequence name `pcsk9_amplicon`).
+
+---
+
+## 3. Stage 0 — Environment
+
+**Plan:** build a minimal, reproducible conda environment covering the shell
+preprocessing stage only, with the R analysis stage served by CoCalc's system R.
+
+**Decisions and rationale**
+
+| Decision | Rationale |
+|---|---|
+| Private Miniforge install under `$HOME` | CoCalc's system Anaconda is read-only; only `$HOME` persists across project restarts |
+| `conda-forge` before `bioconda`, strict priority | Reversed order lets the solver select bioconda builds of core libraries, causing hard-to-diagnose conflicts |
+| One aligner (`bwa`), not two | Nothing in this workflow requires a second aligner |
+| `cutadapt` from conda, not pip | Mixing pip and conda produces an environment that cannot be rebuilt from its own export |
+| `trim-galore` from bioconda, not a manual tarball | The package resolves its own `perl` and `cutadapt` dependencies and appears in `conda env export` |
+| FastQC excluded | Its `openjdk` dependency exceeded the project disk quota; CoCalc provides FastQC v0.12.1 system-wide, and an activated env falls through to system paths |
+| No R in the environment | Keeps the environment small; CoCalc's system R already carries tidyverse/ggplot2 |
+| `auto_activate_base` disabled | Prevents conda's compilers and libraries from shadowing the system toolchain when R compiles source packages |
+
+**Resulting environment** (`environment.yml`): `python=3.12`, `cutadapt`,
+`trim-galore`, `bwa`, `samtools`.
+
+*AI involvement: the package list was arrived at by having Claude review setup
+notes from an unrelated project and justify each tool as needed, optional or
+unneeded. The five decisions that shaped the list — mpileup text parsing over
+`bam-readcount`, data already in FASTQ, aligning pairs rather than merging,
+analysis in R, and system R over conda R — were mine. Claude wrote
+`environment.yml` and the CoCalc installation procedure.*
+
+See the README for the full setup procedure and version record.
+
+---
+
+## 4. Stage 1 — Preprocessing pipeline
+
+Shell script, adapted from an existing lab pipeline. One pass per sample:
+
+```
+index reference (bwa index, samtools faidx)
+  └─ for each *_1.fastq.gz:
+       1. trim_galore --paired          → *_val_1.fq.gz, *_val_2.fq.gz
+       2. bwa mem | samtools view -bS   → <sample>.bam
+       3. samtools sort                 → <sample>.sorted.bam  (unsorted removed)
+       4. samtools index                → <sample>.sorted.bam.bai
+       5. samtools mpileup              → <sample>.pileup
+```
+
+**Parameter choices**
+
+| Parameter | Value | Rationale |
+|---|---|---|
+| `mpileup -d` | 100000 | The default cap is 8000; observed depth at position 77 is 11587, so the default would silently truncate roughly a third of reads |
+| `mpileup -Q` | 20 | Excludes low-quality base calls, which otherwise dominate apparent background in the untreated control |
+| `mpileup -f` | reference | Required for the `.`/`,` reference-match notation the counting depends on; without it no match symbols are emitted |
+| `bwa mem` options | defaults | No option improves alignment of 150 bp reads against a 151 bp reference |
+| BAQ | left enabled | See §7 |
+
+Reads are aligned as pairs rather than merged. Both mates of a fragment
+therefore contribute observations at each position, so reported depth is base
+observations rather than molecules.
+
+*AI involvement: Claude explained each command line by line so that the script
+could be annotated; all comments in the script are my own. Claude recommended
+raising `-d` above its default and flagged the `-f` dependency. Claude also
+produced a fully rewritten version of this pipeline early on, which was not
+used — the script in this repository is adapted from the lab original by me.*
+
+---
+
+## 5. Stage 2 — Edit counting
+
+An `awk` block extracts, for each sample and each of the five target positions,
+the number of edited and reference-matching observations, appending to
+`edit_counts.tsv`.
+
+Method: take column 5 of the pileup at the target position, remove `^` read-start
+markers together with the mapping-quality character that follows each one, remove
+`$` read-end markers, then count `[Cc]` as edited and `[.,]` as matching the
+reference.
+
+Strip order matters: `^` and its following character must be removed **before**
+`$`, because the mapping-quality character is ASCII minus 33 and MAPQ 3 encodes
+as `$`.
+
+**Validation performed**
+
+| Check | Result (SRR13865446, position 77) |
+|---|---|
+| Reference base at all five positions | T |
+| Depth | 11587 |
+| `[Cc]` / `[.,]` | 10035 / 1540 → 86.70% |
+| Caret markers present | 0 |
+| Indel markers present | 0 |
+| Unaccounted observations | 12 |
+
+The result is consistent with expectation: the ABE editing window is typically
+protospacer positions 4–7, and the highest value falls at A6.
+
+*AI involvement: Claude reviewed this block and confirmed the approach, and
+flagged the `^`-marker and indel-string artifacts. The code is mine. Several of
+Claude's suggested changes were declined — see §7.*
+
+---
+
+## 6. Stage 3 — Analysis and figure
+
+`ABE_editing_analysis.R` reads `edit_counts.tsv` and produces the per-position
+percentage table and the treated-versus-untreated heatmap.
+
+**This script was written and debugged independently by me. No AI assistance of
+any kind was used for it.**
+
+---
+
+## 7. Known limitations
+
+Recorded deliberately; each reflects a decision rather than an oversight.
+
+**BAQ left enabled.** `samtools mpileup` applies Base Alignment Quality by
+default, which can downweight base qualities around mismatches. This was tested
+directly at position 77: 86.70% with BAQ enabled against 86.67% with `-B`, a
+difference of 0.03 percentage points. BAQ's effect scales with alignment
+ambiguity, which is negligible for a fixed-length amplicon with no indels, so
+the default was retained. The comparison was performed on a treated sample; the
+proportional effect on the untreated control's low background was not measured.
+
+**Indel strings are not parsed.** The counting block removes read-start and
+read-end markers but does not length-decode `+N`/`-N` indel strings. No indels
+were observed at the target positions in the sample checked, so this is latent
+rather than active.
+
+**Depth is base observations, not molecules.** Mates are aligned and counted
+independently, so roughly half the reported depth represents distinct fragments.
+Percentages are unaffected; any confidence interval would need *n* in fragments.
+
+**`edit_counts.tsv` is appended to.** Re-running the pipeline without first
+removing the file adds duplicate rows.
+
+**Positions with zero coverage produce no row.** `mpileup` was run without `-aa`,
+so an uncovered target position would be absent from the table rather than
+recorded as zero.
+
+---
+
+## 8. Reproduction
+
+```bash
+# 0. environment (see README for the full procedure)
+conda activate baseedit
+
+# 1. inputs in the working directory
+#    pcsk9_amplicon.fa  +  SRR*_1.fastq.gz / SRR*_2.fastq.gz
+
+# 2. preprocessing and counting
+rm -f edit_counts.tsv        # the counting step appends
+bash <pipeline_script>.sh
+
+# 3. analysis
+conda deactivate             # R runs outside the conda environment
+Rscript ABE_editing_analysis.R
+```
+
+**Outputs**
+
+| File | Contents |
+|---|---|
+| `<sample>.sorted.bam` (+ `.bai`) | Coordinate-sorted alignments |
+| `<sample>.pileup` | Per-position base calls |
+| `edit_counts.tsv` | sample, position, edited, matched |
+| Table and heatmap | Per-position editing percentage, treated vs untreated |
+
+---
+
+## 9. AI assistance
+
+Summarised per stage above. The complete record, including output that was
+produced and not used, is in `PROMPT_HISTORY.md`. The disclosure statement is in
+the README.
